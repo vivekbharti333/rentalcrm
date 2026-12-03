@@ -414,6 +414,7 @@ public class LeadService {
 		return leadRequest;
 	}
 
+	@SuppressWarnings("static-access")
 	@Transactional
 	public LeadRequestObject registerLead(Request<LeadRequestObject> leadRequestObject) throws BizException, Exception {
 		LeadRequestObject leadRequest = leadRequestObject.getPayload();
@@ -429,16 +430,19 @@ public class LeadService {
 			}
 		}
 
-		String customerMobile = StringUtils.defaultString(leadRequest.getCustomerMobile()).replaceAll("\\D", "");
-		String mobileSuffix = StringUtils.leftPad(StringUtils.right(customerMobile, 4), 4, '0');
+//		String customerMobile = StringUtils.defaultString(leadRequest.getCustomerMobile()).replaceAll("\\D", "");
+//		String mobileSuffix = StringUtils.leftPad(StringUtils.right(customerMobile, 4), 4, '0');
+//		String pickupDate = new SimpleDateFormat("ddMMyy").format(leadRequest.getPickupDateTime());
+//		String baseBookingId = mobileSuffix + pickupDate;
+//		String bookingId = baseBookingId;
+//		int suffix = 1;
+//		while (leadHelper.getLeadDetailsByBookingId(bookingId) != null) {
+//			bookingId = baseBookingId + "/" + suffix++;
+//		}
+
+		String rendomNumber = userHelper.generateRandomChars("ABCD145pqrs678abcdef90EF9GHxyzIJKL5MNOPQRghijS1234560TUVWXYlmnoZ1234567tuvw890", 5);
 		String pickupDate = new SimpleDateFormat("ddMMyy").format(leadRequest.getPickupDateTime());
-		String baseBookingId = mobileSuffix + pickupDate;
-		String bookingId = baseBookingId;
-		int suffix = 1;
-		while (leadHelper.getLeadDetailsByBookingId(bookingId) != null) {
-			bookingId = baseBookingId + "/" + suffix++;
-		}
-		leadRequest.setBookingId(bookingId);
+		leadRequest.setBookingId(rendomNumber+pickupDate);
 
 		LeadDetails existsLeadDetails = leadHelper.getLeadDetailsByBookingId(leadRequest.getBookingId());
 		if (existsLeadDetails == null) {
