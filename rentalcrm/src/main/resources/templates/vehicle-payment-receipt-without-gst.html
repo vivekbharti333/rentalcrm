@@ -126,13 +126,7 @@
     }
 
     .charges-area {
-      position: relative;
       margin-top: 2pt;
-    }
-
-    .charges-table {
-      position: relative;
-      z-index: 2;
     }
 
     .charges-table th,
@@ -156,17 +150,6 @@
 
     .received-row td {
       font-weight: bold;
-    }
-
-    .watermark {
-      position: absolute;
-      z-index: 1;
-      top: 28pt;
-      left: 155pt;
-      color: #fff0ed;
-      font-size: 73px;
-      font-weight: bold;
-      transform: rotate(-25deg);
     }
 
     .payment-table {
@@ -244,8 +227,6 @@
       </table>
 
       <div class="charges-area">
-        <div class="watermark">PAID</div>
-
         <table class="charges-table">
           <thead>
             <tr>
@@ -255,12 +236,12 @@
           </thead>
           <tbody>
             <tr>
-              <td>Booking Charges</td>
-              <td>{{advancePaid}}</td>
+              <td>Booking Charge</td>
+              <td>{{actualAmount}}</td>
             </tr>
             <tr class="received-row">
               <td>Amount Received</td>
-              <td>{{advancePaid}}</td>
+              <td>{{actualAmount}}</td>
             </tr>
           </tbody>
         </table>

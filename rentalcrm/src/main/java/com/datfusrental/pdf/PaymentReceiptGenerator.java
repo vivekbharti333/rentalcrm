@@ -303,6 +303,8 @@ public class PaymentReceiptGenerator {
 
 		html = replaceValue(html, "{{advancePaid}}", formatAmount(advancePaid));
 
+		html = replaceValue(html, "{{actualAmount}}", String.format(Locale.US, "%d.00", leadDetails.getActualAmount()));
+
 		html = replaceValue(html, "{{balanceDue}}", formatAmount(balanceDue));
 
 		html = replaceValue(html, "{{securityAmount}}", formatAmount(leadDetails.getSecurityAmount()));
