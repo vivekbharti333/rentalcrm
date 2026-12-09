@@ -1,0 +1,143 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    /* Light command-center theme (single mode) */
+    --background: 0 0% 100%;
+    --foreground: 222 47% 11%;
+    --card: 0 0% 100%;
+    --card-foreground: 222 47% 11%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 222 47% 11%;
+    --primary: 26 92% 50%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 210 40% 96%;
+    --secondary-foreground: 222 47% 15%;
+    --muted: 210 40% 96%;
+    --muted-foreground: 215 16% 47%;
+    --accent: 210 40% 94%;
+    --accent-foreground: 222 47% 15%;
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 214 32% 91%;
+    --input: 214 32% 88%;
+    --ring: 26 92% 50%;
+    --radius: 0.5rem;
+  }
+}
+
+@layer base {
+  * {
+    border-color: hsl(var(--border));
+  }
+  html,
+  body {
+    background-color: hsl(0 0% 100%);
+    color: hsl(var(--foreground));
+    font-family: "Inter", system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    background-image:
+      radial-gradient(1200px 500px at 85% -10%, hsl(26 92% 50% / 0.05), transparent 60%),
+      radial-gradient(900px 420px at 0% 110%, hsl(187 85% 43% / 0.04), transparent 60%);
+    background-attachment: fixed;
+  }
+}
+
+@layer utilities {
+  .font-mono2 {
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+  }
+  .num {
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-variant-numeric: tabular-nums lining-nums;
+    letter-spacing: -0.02em;
+  }
+  .micro-label {
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 10px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: hsl(215 16% 47%);
+  }
+  .panel {
+    background-color: hsl(0 0% 100%);
+    border: 1px solid hsl(214 32% 91%);
+    border-radius: 10px;
+    box-shadow: 0 1px 2px hsl(222 47% 11% / 0.04);
+  }
+  .panel-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    border-bottom: 1px solid hsl(214 32% 91%);
+  }
+  /* thin themed scrollbars */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: hsl(214 32% 82%);
+    border-radius: 3px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: hsl(26 92% 50% / 0.5);
+  }
+}
+
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 hsl(160 84% 39% / 0.4);
+  }
+  50% {
+    opacity: 0.75;
+    box-shadow: 0 0 0 5px hsl(160 84% 39% / 0);
+  }
+}
+.live-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background-color: hsl(160 84% 39%);
+  animation: pulse-dot 1.6s ease-in-out infinite;
+}
+.live-dot.issue {
+  background-color: hsl(38 92% 50%);
+  animation-name: pulse-dot-issue;
+}
+@keyframes pulse-dot-issue {
+  0%, 100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 hsl(38 92% 50% / 0.4);
+  }
+  50% {
+    opacity: 0.75;
+    box-shadow: 0 0 0 5px hsl(38 92% 50% / 0);
+  }
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: -400px 0;
+  }
+  100% {
+    background-position: 400px 0;
+  }
+}
+.skeleton-line {
+  background: linear-gradient(90deg, hsl(210 40% 94%) 25%, hsl(210 40% 98%) 50%, hsl(210 40% 94%) 75%);
+  background-size: 800px 100%;
+  animation: shimmer 1.4s linear infinite;
+  border-radius: 6px;
+}

@@ -62,5 +62,40 @@ public class DashboardService {
 		return dashboardHelper.leadSourceSplit(dashboardRequest);
 	}
 
+	public List<com.datfusrental.object.response.TrendPoint> dailyTrend(
+			Request<DashboardRequestObject> dashboardRequestObject) throws BizException, Exception {
+		DashboardRequestObject dashboardRequest = dashboardRequestObject == null ? null : dashboardRequestObject.getPayload();
+		dashboardHelper.validateDashboardRequest(dashboardRequest);
+		return dashboardHelper.dailyTrend(dashboardRequest);
+	}
+
+	public List<com.datfusrental.object.response.FunnelStage> leadFunnel(
+			Request<DashboardRequestObject> dashboardRequestObject) throws BizException, Exception {
+		DashboardRequestObject dashboardRequest = dashboardRequestObject == null ? null : dashboardRequestObject.getPayload();
+		dashboardHelper.validateDashboardRequest(dashboardRequest);
+		return dashboardHelper.leadFunnel(dashboardRequest);
+	}
+
+	public List<com.datfusrental.object.response.BucketStat> lostAnalysis(
+			Request<DashboardRequestObject> dashboardRequestObject) throws BizException, Exception {
+		DashboardRequestObject dashboardRequest = dashboardRequestObject == null ? null : dashboardRequestObject.getPayload();
+		dashboardHelper.validateDashboardRequest(dashboardRequest);
+		return dashboardHelper.lostAnalysis(dashboardRequest);
+	}
+
+	public List<com.datfusrental.object.response.BucketStat> convSpeed(
+			Request<DashboardRequestObject> dashboardRequestObject) throws BizException, Exception {
+		DashboardRequestObject dashboardRequest = dashboardRequestObject == null ? null : dashboardRequestObject.getPayload();
+		dashboardHelper.validateDashboardRequest(dashboardRequest);
+		return dashboardHelper.convSpeed(dashboardRequest);
+	}
+
+	public List<com.datfusrental.object.response.DashboardAlert> dashAlerts(
+			Request<DashboardRequestObject> dashboardRequestObject) throws BizException, Exception {
+		DashboardRequestObject dashboardRequest = dashboardRequestObject == null ? null : dashboardRequestObject.getPayload();
+		dashboardHelper.validateDashboardRequest(dashboardRequest);
+		return dashboardHelper.dashAlerts(dashboardRequest);
+	}
+
 
 }

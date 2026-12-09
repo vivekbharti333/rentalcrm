@@ -106,4 +106,79 @@ public class DashboardController {
 		}
 	}
 
+	@RequestMapping(path = "dashTrend", method = RequestMethod.POST)
+	public Response<com.datfusrental.object.response.TrendPoint> dashTrend(
+			@RequestBody Request<DashboardRequestObject> dashboardRequestObject, HttpServletRequest request) {
+		GenricResponse<com.datfusrental.object.response.TrendPoint> responseObj = new GenricResponse<>();
+		try {
+			List<com.datfusrental.object.response.TrendPoint> trend = dashboardService.dailyTrend(dashboardRequestObject);
+			return responseObj.createListResponse(trend, Constant.SUCCESS_CODE, String.valueOf(trend.size()));
+		} catch (BizException e) {
+			return responseObj.createErrorResponse(Constant.BAD_REQUEST_CODE, e.getMessage());
+		} catch (Exception e) {
+			e.printStackTrace();
+			return responseObj.createErrorResponse(Constant.INTERNAL_SERVER_ERR, e.getMessage());
+		}
+	}
+
+	@RequestMapping(path = "leadFunnel", method = RequestMethod.POST)
+	public Response<com.datfusrental.object.response.FunnelStage> leadFunnel(
+			@RequestBody Request<DashboardRequestObject> dashboardRequestObject, HttpServletRequest request) {
+		GenricResponse<com.datfusrental.object.response.FunnelStage> responseObj = new GenricResponse<>();
+		try {
+			List<com.datfusrental.object.response.FunnelStage> funnel = dashboardService.leadFunnel(dashboardRequestObject);
+			return responseObj.createListResponse(funnel, Constant.SUCCESS_CODE, String.valueOf(funnel.size()));
+		} catch (BizException e) {
+			return responseObj.createErrorResponse(Constant.BAD_REQUEST_CODE, e.getMessage());
+		} catch (Exception e) {
+			e.printStackTrace();
+			return responseObj.createErrorResponse(Constant.INTERNAL_SERVER_ERR, e.getMessage());
+		}
+	}
+
+	@RequestMapping(path = "lostAnalysis", method = RequestMethod.POST)
+	public Response<com.datfusrental.object.response.BucketStat> lostAnalysis(
+			@RequestBody Request<DashboardRequestObject> dashboardRequestObject, HttpServletRequest request) {
+		GenricResponse<com.datfusrental.object.response.BucketStat> responseObj = new GenricResponse<>();
+		try {
+			List<com.datfusrental.object.response.BucketStat> buckets = dashboardService.lostAnalysis(dashboardRequestObject);
+			return responseObj.createListResponse(buckets, Constant.SUCCESS_CODE, String.valueOf(buckets.size()));
+		} catch (BizException e) {
+			return responseObj.createErrorResponse(Constant.BAD_REQUEST_CODE, e.getMessage());
+		} catch (Exception e) {
+			e.printStackTrace();
+			return responseObj.createErrorResponse(Constant.INTERNAL_SERVER_ERR, e.getMessage());
+		}
+	}
+
+	@RequestMapping(path = "convSpeed", method = RequestMethod.POST)
+	public Response<com.datfusrental.object.response.BucketStat> convSpeed(
+			@RequestBody Request<DashboardRequestObject> dashboardRequestObject, HttpServletRequest request) {
+		GenricResponse<com.datfusrental.object.response.BucketStat> responseObj = new GenricResponse<>();
+		try {
+			List<com.datfusrental.object.response.BucketStat> buckets = dashboardService.convSpeed(dashboardRequestObject);
+			return responseObj.createListResponse(buckets, Constant.SUCCESS_CODE, String.valueOf(buckets.size()));
+		} catch (BizException e) {
+			return responseObj.createErrorResponse(Constant.BAD_REQUEST_CODE, e.getMessage());
+		} catch (Exception e) {
+			e.printStackTrace();
+			return responseObj.createErrorResponse(Constant.INTERNAL_SERVER_ERR, e.getMessage());
+		}
+	}
+
+	@RequestMapping(path = "dashAlerts", method = RequestMethod.POST)
+	public Response<com.datfusrental.object.response.DashboardAlert> dashAlerts(
+			@RequestBody Request<DashboardRequestObject> dashboardRequestObject, HttpServletRequest request) {
+		GenricResponse<com.datfusrental.object.response.DashboardAlert> responseObj = new GenricResponse<>();
+		try {
+			List<com.datfusrental.object.response.DashboardAlert> alerts = dashboardService.dashAlerts(dashboardRequestObject);
+			return responseObj.createListResponse(alerts, Constant.SUCCESS_CODE, String.valueOf(alerts.size()));
+		} catch (BizException e) {
+			return responseObj.createErrorResponse(Constant.BAD_REQUEST_CODE, e.getMessage());
+		} catch (Exception e) {
+			e.printStackTrace();
+			return responseObj.createErrorResponse(Constant.INTERNAL_SERVER_ERR, e.getMessage());
+		}
+	}
+
 }

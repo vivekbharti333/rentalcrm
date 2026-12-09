@@ -1,0 +1,6 @@
+
+> my-app@0.0.0 start
+> NODE_ENV=production node dist/boot.js
+
+Server running on http://localhost:3000/
+Terminated
