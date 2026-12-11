@@ -2,9 +2,7 @@ package com.datfusrental.helper;
 
 import java.text.SimpleDateFormat;
 import java.time.DayOfWeek;
-import java.time.Duration;
 import java.time.LocalDate;
-import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -79,69 +77,97 @@ public class DashboardHelper {
 		populateKpiCounts(dashboardRequest, team, startDate, endDate);
 	}
 	
+	// Default week-off day used for target pace math. Make this configurable
+	// (e.g., read from app_config) if different tenants use different week-offs.
+	private static final DayOfWeek DEFAULT_WEEK_OFF = DayOfWeek.SUNDAY;
+
 	public List<DashboardRequestObject> saleVsTarget(DashboardRequestObject dashboardRequest) {
 		ZoneId zone = ZoneId.of("Asia/Kolkata");
 		LocalDate today = LocalDate.now(zone);
-		LocalDateTime now = LocalDateTime.now(zone);
 
 		LocalDate dayStart = today;
+		LocalDate dayEnd = today.plusDays(1);
 		LocalDate weekStart = today.with(DayOfWeek.MONDAY);
-		LocalDate biweeklyStart = weekStart.minusDays(7);
+		LocalDate weekEnd = weekStart.plusDays(7);
 		LocalDate monthStart = today.withDayOfMonth(1);
+		LocalDate monthEnd = today.withDayOfMonth(today.lengthOfMonth());
+
+		// Biweekly = calendar half-months (1-15 and 16-end), matching the
+		// reference dashboard's resolvePeriod("biweekly").
+		LocalDate biweeklyStart;
+		LocalDate biweeklyEnd;
+		if (today.getDayOfMonth() <= 15) {
+			biweeklyStart = monthStart;
+			biweeklyEnd = monthStart.withDayOfMonth(15);
+		} else {
+			biweeklyStart = monthStart.withDayOfMonth(16);
+			biweeklyEnd = monthEnd;
+		}
 
 		boolean team = isSuperadmin(dashboardRequest);
 		String ownerFilter = team ? "LD.superadminId = :ownerId" : "LD.createdBy = :ownerId";
 		List<String> wonStatuses = List.of(Status.WON.name(), "ASSIGNED");
 
 		// Sales collected (min of actual/booking per won lead) for each period,
-		// one query, conditional sums.
+		// one query, conditional sums with proper period boundaries.
 		Object[] actuals = leadDetailsDao.getEntityManager()
 				.createQuery("SELECT "
-						+ "SUM(CASE WHEN LD.changeStatusDate >= :dayStart THEN CASE WHEN LD.upgradeRootId IS NOT NULL THEN COALESCE(LD.upgradeReceivedMargin, 0) WHEN LD.actualAmount < LD.bookingAmount THEN LD.actualAmount ELSE LD.bookingAmount END ELSE 0 END), "
-						+ "SUM(CASE WHEN LD.changeStatusDate >= :weekStart THEN CASE WHEN LD.upgradeRootId IS NOT NULL THEN COALESCE(LD.upgradeReceivedMargin, 0) WHEN LD.actualAmount < LD.bookingAmount THEN LD.actualAmount ELSE LD.bookingAmount END ELSE 0 END), "
-						+ "SUM(CASE WHEN LD.changeStatusDate >= :biweeklyStart THEN CASE WHEN LD.upgradeRootId IS NOT NULL THEN COALESCE(LD.upgradeReceivedMargin, 0) WHEN LD.actualAmount < LD.bookingAmount THEN LD.actualAmount ELSE LD.bookingAmount END ELSE 0 END), "
-						+ "SUM(CASE WHEN LD.changeStatusDate >= :monthStart THEN CASE WHEN LD.upgradeRootId IS NOT NULL THEN COALESCE(LD.upgradeReceivedMargin, 0) WHEN LD.actualAmount < LD.bookingAmount THEN LD.actualAmount ELSE LD.bookingAmount END ELSE 0 END) "
+						+ "SUM(CASE WHEN LD.changeStatusDate >= :dayStart AND LD.changeStatusDate < :dayEnd THEN CASE WHEN LD.upgradeRootId IS NOT NULL THEN COALESCE(LD.upgradeReceivedMargin, 0) WHEN LD.actualAmount > 0 AND LD.bookingAmount > 0 THEN CASE WHEN LD.actualAmount < LD.bookingAmount THEN LD.actualAmount ELSE LD.bookingAmount END WHEN LD.actualAmount > 0 THEN LD.actualAmount ELSE COALESCE(LD.bookingAmount, 0) END ELSE 0 END), "
+						+ "SUM(CASE WHEN LD.changeStatusDate >= :weekStart AND LD.changeStatusDate < :weekEnd THEN CASE WHEN LD.upgradeRootId IS NOT NULL THEN COALESCE(LD.upgradeReceivedMargin, 0) WHEN LD.actualAmount > 0 AND LD.bookingAmount > 0 THEN CASE WHEN LD.actualAmount < LD.bookingAmount THEN LD.actualAmount ELSE LD.bookingAmount END WHEN LD.actualAmount > 0 THEN LD.actualAmount ELSE COALESCE(LD.bookingAmount, 0) END ELSE 0 END), "
+						+ "SUM(CASE WHEN LD.changeStatusDate >= :biweeklyStart AND LD.changeStatusDate < :biweeklyEnd THEN CASE WHEN LD.upgradeRootId IS NOT NULL THEN COALESCE(LD.upgradeReceivedMargin, 0) WHEN LD.actualAmount > 0 AND LD.bookingAmount > 0 THEN CASE WHEN LD.actualAmount < LD.bookingAmount THEN LD.actualAmount ELSE LD.bookingAmount END WHEN LD.actualAmount > 0 THEN LD.actualAmount ELSE COALESCE(LD.bookingAmount, 0) END ELSE 0 END), "
+						+ "SUM(CASE WHEN LD.changeStatusDate >= :monthStart AND LD.changeStatusDate < :monthEnd THEN CASE WHEN LD.upgradeRootId IS NOT NULL THEN COALESCE(LD.upgradeReceivedMargin, 0) WHEN LD.actualAmount > 0 AND LD.bookingAmount > 0 THEN CASE WHEN LD.actualAmount < LD.bookingAmount THEN LD.actualAmount ELSE LD.bookingAmount END WHEN LD.actualAmount > 0 THEN LD.actualAmount ELSE COALESCE(LD.bookingAmount, 0) END ELSE 0 END) "
 						+ "FROM LeadDetails LD WHERE LD.status IN :wonStatuses AND " + ownerFilter + " "
-						+ "AND LD.changeStatusDate >= :biweeklyStart AND LD.changeStatusDate < :dayEnd", Object[].class)
+						+ "AND LD.changeStatusDate >= :monthStart AND LD.changeStatusDate < :dayEnd", Object[].class)
 				.setParameter("ownerId", team ? dashboardRequest.getSuperadminId() : dashboardRequest.getCreatedBy())
 				.setParameter("wonStatuses", wonStatuses)
 				.setParameter("dayStart", atStartOfDay(dayStart, zone))
+				.setParameter("dayEnd", atStartOfDay(dayEnd, zone))
 				.setParameter("weekStart", atStartOfDay(weekStart, zone))
+				.setParameter("weekEnd", atStartOfDay(weekEnd, zone))
 				.setParameter("biweeklyStart", atStartOfDay(biweeklyStart, zone))
+				.setParameter("biweeklyEnd", atStartOfDay(biweeklyEnd.plusDays(1), zone))
 				.setParameter("monthStart", atStartOfDay(monthStart, zone))
-				.setParameter("dayEnd", atStartOfDay(dayStart.plusDays(1), zone))
+				.setParameter("monthEnd", atStartOfDay(monthEnd.plusDays(1), zone))
 				.getSingleResult();
 
 		List<DashboardRequestObject> targets = new ArrayList<>();
-		targets.add(buildTargetCard("Today", "Daily target", nz(actuals[0]), nz(dashboardRequest.getDailyTarget()),
-				dayStart.atStartOfDay(), dayStart.plusDays(1).atStartOfDay(), now));
-		targets.add(buildTargetCard("This Week", "Weekly target", nz(actuals[1]), nz(dashboardRequest.getWeeklyTarget()),
-				weekStart.atStartOfDay(), weekStart.plusDays(7).atStartOfDay(), now));
-		targets.add(buildTargetCard("Bi-weekly", "Biweekly target", nz(actuals[2]), nz(dashboardRequest.getBiweeklyTarget()),
-				biweeklyStart.atStartOfDay(), weekStart.plusDays(7).atStartOfDay(), now));
-		targets.add(buildTargetCard("This Month", "Monthly target", nz(actuals[3]), nz(dashboardRequest.getMonthlyTarget()),
-				monthStart.atStartOfDay(), monthStart.plusMonths(1).atStartOfDay(), now));
+		targets.add(buildTargetCard("Today", dayStart.toString(), nz(actuals[0]), nz(dashboardRequest.getDailyTarget()),
+				dayStart, dayStart, today));
+		targets.add(buildTargetCard("This Week", weekStart + " → " + weekEnd.minusDays(1), nz(actuals[1]),
+				nz(dashboardRequest.getWeeklyTarget()), weekStart, weekEnd.minusDays(1), today));
+		targets.add(buildTargetCard("Bi-weekly", biweeklyStart + " → " + biweeklyEnd, nz(actuals[2]),
+				nz(dashboardRequest.getBiweeklyTarget()), biweeklyStart, biweeklyEnd, today));
+		targets.add(buildTargetCard("This Month", monthStart.toString(), nz(actuals[3]),
+				nz(dashboardRequest.getMonthlyTarget()), monthStart, monthEnd, today));
 		return targets;
 	}
 
 	private DashboardRequestObject buildTargetCard(String label, String periodLabel, long actual, long target,
-			LocalDateTime periodStart, LocalDateTime periodEnd, LocalDateTime now) {
+			LocalDate periodFrom, LocalDate periodTo, LocalDate today) {
 		DashboardRequestObject card = new DashboardRequestObject();
-		double fraction = elapsedFraction(periodStart, periodEnd, now);
+		boolean isCurrent = !today.isBefore(periodFrom) && !today.isAfter(periodTo);
+		long[] wd = workingDays(periodFrom, periodTo, today);
+		long totalWorkingDays = wd[0];
+		long elapsedWorkingDays = wd[1];
+		long remainingWorkingDays = wd[2];
+
 		long gap = actual - target;
 		long requiredDaily = 0L;
-		if (gap < 0) {
-			double remainingDays = Math.max(1, Math.ceil(daysBetween(now, periodEnd)));
-			requiredDaily = (long) Math.ceil(-gap / remainingDays);
+		if (isCurrent && gap < 0) {
+			requiredDaily = remainingWorkingDays > 0 ? (long) Math.ceil(-gap / (double) remainingWorkingDays) : 0L;
 		}
-		long projected = fraction > 0 ? Math.round(actual / fraction) : actual;
+		long projected = isCurrent && elapsedWorkingDays > 0
+				? Math.round((actual / (double) elapsedWorkingDays) * totalWorkingDays)
+				: actual;
 
 		card.setTargetLabel(label);
 		card.setTargetPeriodLabel(periodLabel);
 		card.setTargetActualAmount(actual);
 		card.setTargetAmount(target);
 		card.setTargetAchievementPct(pct(actual, target));
-		card.setTargetPacePct(round2(fraction * 100));
+		card.setTargetPacePct(isCurrent && totalWorkingDays > 0
+				? round1(elapsedWorkingDays * 100.0 / totalWorkingDays)
+				: null);
 		card.setTargetGap(gap);
 		card.setTargetRequiredDaily(requiredDaily);
 		card.setTargetProjected(projected);
@@ -152,17 +178,24 @@ public class DashboardHelper {
 		return Date.from(date.atStartOfDay(zone).toInstant());
 	}
 
-	private double elapsedFraction(LocalDateTime periodStart, LocalDateTime periodEnd, LocalDateTime now) {
-		double total = Duration.between(periodStart, periodEnd).toMillis();
-		if (total <= 0) {
-			return 1;
+	// Working days between periodFrom and periodTo (inclusive), excluding the
+	// default week-off day. Returns [total, elapsed, remaining].
+	private long[] workingDays(LocalDate periodFrom, LocalDate periodTo, LocalDate today) {
+		long total = 0, elapsed = 0;
+		for (LocalDate d = periodFrom; !d.isAfter(periodTo); d = d.plusDays(1)) {
+			if (d.getDayOfWeek() == DEFAULT_WEEK_OFF) {
+				continue;
+			}
+			total++;
+			if (!d.isAfter(today)) {
+				elapsed++;
+			}
 		}
-		double elapsed = Duration.between(periodStart, now).toMillis();
-		return Math.max(0, Math.min(1, elapsed / total));
+		return new long[] { total, elapsed, Math.max(0, total - elapsed) };
 	}
 
-	private double daysBetween(LocalDateTime from, LocalDateTime to) {
-		return Duration.between(from, to).toMillis() / 86400000.0;
+	private double round1(double value) {
+		return Math.round(value * 10.0) / 10.0;
 	}
 
 	// KPI strip values for the dashboard cards (Leads Received, Conversions,
@@ -179,7 +212,7 @@ public class DashboardHelper {
 						+ "SUM(CASE WHEN LD.createdAt >= :startDate AND LD.createdAt < :endDate THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END), "
 						+ "SUM(CASE WHEN LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END), "
 						+ "SUM(CASE WHEN LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate "
-						+ "     THEN CASE WHEN LD.upgradeRootId IS NOT NULL THEN COALESCE(LD.upgradeReceivedMargin, 0) WHEN LD.actualAmount < LD.bookingAmount THEN LD.actualAmount ELSE LD.bookingAmount END ELSE 0 END), "
+						+ "     THEN CASE WHEN LD.upgradeRootId IS NOT NULL THEN COALESCE(LD.upgradeReceivedMargin, 0) WHEN LD.actualAmount > 0 AND LD.bookingAmount > 0 THEN CASE WHEN LD.actualAmount < LD.bookingAmount THEN LD.actualAmount ELSE LD.bookingAmount END WHEN LD.actualAmount > 0 THEN LD.actualAmount ELSE COALESCE(LD.bookingAmount, 0) END ELSE 0 END), "
 						+ "SUM(CASE WHEN LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate THEN LD.bookingAmount ELSE 0 END), "
 						+ "SUM(CASE WHEN LD.createdAt >= :startDate AND LD.createdAt < :endDate "
 						+ "     AND LD.pickupDateTime >= :startDate AND LD.pickupDateTime < :endDate THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END), "
@@ -263,18 +296,19 @@ public class DashboardHelper {
 		// allData flag is ignored.
 		List<String> visibleRoleTypes = List.of("SALE_EXECUTIVE", "SALE EXECUTIVE", "SALES_EXECUTIVE",
 				"SALES EXECUTIVE");
-		String roleFilter = visibleRoleTypes == null ? "" : "AND U.roleType IN :roleTypes ";
+		List<String> webBuckets = List.of("Romeyourway Web", "Nauti Amigo Web", "Rome Your Way", "Nauti Amigo");
 		List<String> wonStatuses = List.of(Status.WON.name(), "ASSIGNED");
 		List<String> closedStatuses = List.of(Status.WON.name(), "ASSIGNED", "LOST");
 
-		// Single grouped query returning every Agent Leaderboard metric per agent:
-		// won today, sales collected (min of actual/booking per won lead), leads
-		// received today, same-day leads/won, follow-up pool and overdue follow-ups.
+		// Single grouped query returning every Agent Leaderboard metric per agent.
+		// Owner key follows the reference dashboard: a lead belongs to its
+		// pseudoName when present, otherwise to the creator (createdBy/loginId).
+		// This matches the CRM "owner" semantics used by the alerts endpoint.
 		TypedQuery<Object[]> summaryQuery = leadDetailsDao.getEntityManager()
-				.createQuery("SELECT LD.createdBy, U.firstName, U.lastName, U.roleType, U.pseudoName, "
+				.createQuery("SELECT COALESCE(LD.pseudoName, LD.createdBy), U.loginId, U.firstName, U.lastName, U.roleType, U.pseudoName, "
 						+ "SUM(CASE WHEN LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END), "
 						+ "SUM(CASE WHEN LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate "
-						+ "     THEN CASE WHEN LD.upgradeRootId IS NOT NULL THEN COALESCE(LD.upgradeReceivedMargin, 0) WHEN LD.actualAmount < LD.bookingAmount THEN LD.actualAmount ELSE LD.bookingAmount END ELSE 0 END), "
+						+ "     THEN CASE WHEN LD.upgradeRootId IS NOT NULL THEN COALESCE(LD.upgradeReceivedMargin, 0) WHEN LD.actualAmount > 0 AND LD.bookingAmount > 0 THEN CASE WHEN LD.actualAmount < LD.bookingAmount THEN LD.actualAmount ELSE LD.bookingAmount END WHEN LD.actualAmount > 0 THEN LD.actualAmount ELSE COALESCE(LD.bookingAmount, 0) END ELSE 0 END), "
 						+ "SUM(CASE WHEN LD.createdAt >= :startDate AND LD.createdAt < :endDate THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END), "
 						+ "SUM(CASE WHEN LD.createdAt >= :startDate AND LD.createdAt < :endDate "
 						+ "     AND LD.pickupDateTime >= :startDate AND LD.pickupDateTime < :endDate THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END), "
@@ -282,39 +316,44 @@ public class DashboardHelper {
 						+ "     AND LD.pickupDateTime >= :startDate AND LD.pickupDateTime < :endDate AND LD.status IN :wonStatuses THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END), "
 						+ "SUM(CASE WHEN LD.status NOT IN :closedStatuses AND LD.nextFollowupDate IS NOT NULL THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END), "
 						+ "SUM(CASE WHEN LD.status NOT IN :closedStatuses AND LD.nextFollowupDate IS NOT NULL AND LD.nextFollowupDate < :now THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END) "
-						+ "FROM LeadDetails LD, User U "
-						+ "WHERE LD.createdBy = U.loginId "
-						+ roleFilter
+						+ "FROM LeadDetails LD "
+						+ "LEFT JOIN User U ON (LD.pseudoName IS NOT NULL AND LD.pseudoName = U.pseudoName) OR (LD.pseudoName IS NULL AND LD.createdBy = U.loginId) "
+						+ "WHERE U.roleType IN :roleTypes AND (U.pseudoName IS NULL OR U.pseudoName NOT IN :webBuckets) "
 						+ "AND ((LD.createdAt >= :startDate AND LD.createdAt < :endDate) "
 						+ "     OR (LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate) "
 						+ "     OR (LD.status NOT IN :closedStatuses AND LD.nextFollowupDate IS NOT NULL)) "
-						+ "GROUP BY LD.createdBy, U.firstName, U.lastName, U.roleType, U.pseudoName "
+						+ "GROUP BY COALESCE(LD.pseudoName, LD.createdBy), U.loginId, U.firstName, U.lastName, U.roleType, U.pseudoName "
 						+ "ORDER BY SUM(CASE WHEN LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END) DESC, U.firstName ASC, U.lastName ASC",
 						Object[].class)
 				.setParameter("wonStatuses", wonStatuses)
 				.setParameter("closedStatuses", closedStatuses)
+				.setParameter("roleTypes", visibleRoleTypes)
+				.setParameter("webBuckets", webBuckets)
 				.setParameter("startDate", startDate)
 				.setParameter("endDate", endDate)
 				.setParameter("now", now);
-		if (visibleRoleTypes != null) {
-			summaryQuery.setParameter("roleTypes", visibleRoleTypes);
-		}
 		List<Object[]> groupedResults = summaryQuery.getResultList();
 
 		List<DashboardRequestObject> summary = new ArrayList<>();
 		for (Object[] row : groupedResults) {
 			DashboardRequestObject item = new DashboardRequestObject();
-			String firstName = row[1] == null ? "" : row[1].toString().trim();
-			String lastName = row[2] == null ? "" : row[2].toString().trim();
-			long wonCount = ((Number) row[5]).longValue();
-			long leadsReceived = ((Number) row[7]).longValue();
-			item.setCreatedBy((String) row[0]);
-			item.setCreatedByName((firstName + " " + lastName).trim());
-			item.setRoleType((String) row[3]);
-			item.setPseudoName((String) row[4]);
+			String ownerKey = (String) row[0];
+			String loginId = row[1] == null ? ownerKey : row[1].toString().trim();
+			String firstName = row[2] == null ? "" : row[2].toString().trim();
+			String lastName = row[3] == null ? "" : row[3].toString().trim();
+			long wonCount = ((Number) row[6]).longValue();
+			long leadsReceived = ((Number) row[8]).longValue();
+			// createdBy stays the user's loginId so the Angular component can keep
+			// using it for row identity / the "YOU" badge. pseudoName now carries
+			// the owner key (pseudoName fallback createdBy) for future use.
+			item.setCreatedBy(loginId);
+			item.setCreatedByName((firstName + " " + lastName).trim().isEmpty() ? ownerKey
+					: (firstName + " " + lastName).trim());
+			item.setRoleType((String) row[4]);
+			item.setPseudoName(ownerKey);
 			// Existing fields kept for clients already using them.
 			item.setWonLeadCount(wonCount);
-			item.setTotalActualAmount(row[6] == null ? 0L : ((Number) row[6]).longValue());
+			item.setTotalActualAmount(row[7] == null ? 0L : ((Number) row[7]).longValue());
 			item.setActualAmountCount(wonCount);
 			// Agent Leaderboard fields.
 			item.setWonCount(wonCount);
@@ -322,10 +361,10 @@ public class DashboardHelper {
 			item.setLeadsReceived(leadsReceived);
 			item.setCohortConvPct(leadsReceived == 0L ? 0D
 					: Math.round((wonCount * 10000.0 / leadsReceived)) / 100.0);
-			item.setSameDayLeads(((Number) row[8]).longValue());
-			item.setSameDayWon(((Number) row[9]).longValue());
-			item.setFollowupPool(((Number) row[10]).longValue());
-			item.setOverdueFollowups(((Number) row[11]).longValue());
+			item.setSameDayLeads(((Number) row[9]).longValue());
+			item.setSameDayWon(((Number) row[10]).longValue());
+			item.setFollowupPool(((Number) row[11]).longValue());
+			item.setOverdueFollowups(((Number) row[12]).longValue());
 			summary.add(item);
 		}
 
@@ -420,7 +459,7 @@ public class DashboardHelper {
 						+ "SUM(CASE WHEN LD.createdAt >= :startDate AND LD.createdAt < :endDate THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END), "
 						+ "SUM(CASE WHEN LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END), "
 						+ "SUM(CASE WHEN LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate "
-						+ "     THEN CASE WHEN LD.upgradeRootId IS NOT NULL THEN COALESCE(LD.upgradeReceivedMargin, 0) WHEN LD.actualAmount < LD.bookingAmount THEN LD.actualAmount ELSE LD.bookingAmount END ELSE 0 END) "
+						+ "     THEN CASE WHEN LD.upgradeRootId IS NOT NULL THEN COALESCE(LD.upgradeReceivedMargin, 0) WHEN LD.actualAmount > 0 AND LD.bookingAmount > 0 THEN CASE WHEN LD.actualAmount < LD.bookingAmount THEN LD.actualAmount ELSE LD.bookingAmount END WHEN LD.actualAmount > 0 THEN LD.actualAmount ELSE COALESCE(LD.bookingAmount, 0) END ELSE 0 END) "
 						+ "FROM LeadDetails LD WHERE " + ownerFilter
 						+ " AND ((LD.createdAt >= :startDate AND LD.createdAt < :endDate) "
 						+ "     OR (LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate)) "
@@ -456,16 +495,20 @@ public class DashboardHelper {
 		return date == null ? null : date.toInstant().atZone(zone).toLocalDate();
 	}
 
-	// Sales value of a booking = the amount actually collected: the SMALLER of
-	// actualAmount and bookingAmount; upgrade rows contribute only their
-	// received margin. Same rule as the KPI strip / leaderboard queries.
+	// Sales value of a booking = the amount actually collected.
+	// Reference rule: when both actual and booking are present, use the smaller.
+	// If only one side is filled, fall back to that side. Upgrade rows contribute
+	// only their received margin. Same rule as the KPI strip / leaderboard queries.
 	private long saleValue(Long upgradeRootId, Number margin, Number actual, Number booking) {
 		if (upgradeRootId != null) {
 			return margin == null ? 0L : margin.longValue();
 		}
 		long a = actual == null ? 0L : actual.longValue();
 		long b = booking == null ? 0L : booking.longValue();
-		return Math.min(a, b);
+		if (a > 0 && b > 0) {
+			return Math.min(a, b);
+		}
+		return a > 0 ? a : b;
 	}
 
 	private long bookingValue(Number booking, Number bookingGst) {
