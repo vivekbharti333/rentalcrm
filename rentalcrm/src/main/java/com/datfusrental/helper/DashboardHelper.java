@@ -306,16 +306,19 @@ public class DashboardHelper {
 		// This matches the CRM "owner" semantics used by the alerts endpoint.
 		TypedQuery<Object[]> summaryQuery = leadDetailsDao.getEntityManager()
 				.createQuery("SELECT COALESCE(LD.pseudoName, LD.createdBy), U.loginId, U.firstName, U.lastName, U.roleType, U.pseudoName, "
-						+ "SUM(CASE WHEN LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END), "
+						+ "SUM(CASE WHEN LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate THEN 1 ELSE 0 END), "
 						+ "SUM(CASE WHEN LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate "
-						+ "     THEN CASE WHEN LD.upgradeRootId IS NOT NULL THEN COALESCE(LD.upgradeReceivedMargin, 0) WHEN LD.actualAmount > 0 AND LD.bookingAmount > 0 THEN CASE WHEN LD.actualAmount < LD.bookingAmount THEN LD.actualAmount ELSE LD.bookingAmount END WHEN LD.actualAmount > 0 THEN LD.actualAmount ELSE COALESCE(LD.bookingAmount, 0) END ELSE 0 END), "
-						+ "SUM(CASE WHEN LD.createdAt >= :startDate AND LD.createdAt < :endDate THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END), "
+						+ "     THEN CASE WHEN LD.actualAmount < LD.bookingAmount THEN LD.actualAmount "
+						+ "          ELSE COALESCE(LD.bookingAmount, LD.actualAmount, 0) END ELSE 0 END), "
+						+ "SUM(CASE WHEN LD.createdAt >= :startDate AND LD.createdAt < :endDate THEN 1 ELSE 0 END), "
 						+ "SUM(CASE WHEN LD.createdAt >= :startDate AND LD.createdAt < :endDate "
-						+ "     AND LD.pickupDateTime >= :startDate AND LD.pickupDateTime < :endDate THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END), "
+						+ "     AND LD.pickupDateTime >= :startDate AND LD.pickupDateTime < :endDate THEN 1 ELSE 0 END), "
 						+ "SUM(CASE WHEN LD.createdAt >= :startDate AND LD.createdAt < :endDate "
-						+ "     AND LD.pickupDateTime >= :startDate AND LD.pickupDateTime < :endDate AND LD.status IN :wonStatuses THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END), "
-						+ "SUM(CASE WHEN LD.status NOT IN :closedStatuses AND LD.nextFollowupDate IS NOT NULL THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END), "
-						+ "SUM(CASE WHEN LD.status NOT IN :closedStatuses AND LD.nextFollowupDate IS NOT NULL AND LD.nextFollowupDate < :now THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END) "
+						+ "     AND LD.pickupDateTime >= :startDate AND LD.pickupDateTime < :endDate AND LD.status IN :wonStatuses THEN 1 ELSE 0 END), "
+						+ "SUM(CASE WHEN LD.status NOT IN :closedStatuses AND LD.nextFollowupDate IS NOT NULL THEN 1 ELSE 0 END), "
+						+ "SUM(CASE WHEN LD.status NOT IN :closedStatuses AND LD.nextFollowupDate IS NOT NULL AND LD.nextFollowupDate < :now THEN 1 ELSE 0 END), "
+						+ "SUM(CASE WHEN LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate THEN COALESCE(LD.bookingAmount, 0) ELSE 0 END), "
+						+ "SUM(CASE WHEN LD.createdAt >= :startDate AND LD.createdAt < :endDate AND LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate THEN 1 ELSE 0 END) "
 						+ "FROM LeadDetails LD "
 						+ "LEFT JOIN User U ON (LD.pseudoName IS NOT NULL AND LD.pseudoName = U.pseudoName) OR (LD.pseudoName IS NULL AND LD.createdBy = U.loginId) "
 						+ "WHERE U.roleType IN :roleTypes AND (U.pseudoName IS NULL OR U.pseudoName NOT IN :webBuckets) "
@@ -323,7 +326,7 @@ public class DashboardHelper {
 						+ "     OR (LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate) "
 						+ "     OR (LD.status NOT IN :closedStatuses AND LD.nextFollowupDate IS NOT NULL)) "
 						+ "GROUP BY COALESCE(LD.pseudoName, LD.createdBy), U.loginId, U.firstName, U.lastName, U.roleType, U.pseudoName "
-						+ "ORDER BY SUM(CASE WHEN LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END) DESC, U.firstName ASC, U.lastName ASC",
+						+ "ORDER BY SUM(CASE WHEN LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate THEN 1 ELSE 0 END) DESC, U.firstName ASC, U.lastName ASC",
 						Object[].class)
 				.setParameter("wonStatuses", wonStatuses)
 				.setParameter("closedStatuses", closedStatuses)
@@ -365,6 +368,8 @@ public class DashboardHelper {
 			item.setSameDayWon(((Number) row[10]).longValue());
 			item.setFollowupPool(((Number) row[11]).longValue());
 			item.setOverdueFollowups(((Number) row[12]).longValue());
+			item.setSalesBookingAmountToday(nz(row[13]));
+			item.setCohortWonCount(nz(row[14]));
 			summary.add(item);
 		}
 

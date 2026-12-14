@@ -24,6 +24,7 @@ public class DashboardRequestObject {
 	private String pseudoName;
 	private Long leadsReceived;
 	private Long wonCount;
+	private Long cohortWonCount;
 	private Double cohortConvPct;
 	private Long sameDayLeads;
 	private Long sameDayWon;
