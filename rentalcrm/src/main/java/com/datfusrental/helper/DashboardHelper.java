@@ -108,16 +108,23 @@ public class DashboardHelper {
 		String ownerFilter = team ? "LD.superadminId = :ownerId" : "LD.createdBy = :ownerId";
 		List<String> wonStatuses = List.of(Status.WON.name(), "ASSIGNED");
 
-		// Sales collected (min of actual/booking per won lead) for each period,
-		// one query, conditional sums with proper period boundaries.
+		// Value normal and upgrade bookings alike. EXISTS avoids counting a lead
+		// twice when more than one user matches the same agent name.
+		String saleAmount = "CASE WHEN LD.actualAmount < LD.bookingAmount THEN LD.actualAmount "
+				+ "ELSE COALESCE(LD.bookingAmount, LD.actualAmount, 0) END";
 		Object[] actuals = leadDetailsDao.getEntityManager()
 				.createQuery("SELECT "
-						+ "SUM(CASE WHEN LD.changeStatusDate >= :dayStart AND LD.changeStatusDate < :dayEnd THEN CASE WHEN LD.upgradeRootId IS NOT NULL THEN COALESCE(LD.upgradeReceivedMargin, 0) WHEN LD.actualAmount > 0 AND LD.bookingAmount > 0 THEN CASE WHEN LD.actualAmount < LD.bookingAmount THEN LD.actualAmount ELSE LD.bookingAmount END WHEN LD.actualAmount > 0 THEN LD.actualAmount ELSE COALESCE(LD.bookingAmount, 0) END ELSE 0 END), "
-						+ "SUM(CASE WHEN LD.changeStatusDate >= :weekStart AND LD.changeStatusDate < :weekEnd THEN CASE WHEN LD.upgradeRootId IS NOT NULL THEN COALESCE(LD.upgradeReceivedMargin, 0) WHEN LD.actualAmount > 0 AND LD.bookingAmount > 0 THEN CASE WHEN LD.actualAmount < LD.bookingAmount THEN LD.actualAmount ELSE LD.bookingAmount END WHEN LD.actualAmount > 0 THEN LD.actualAmount ELSE COALESCE(LD.bookingAmount, 0) END ELSE 0 END), "
-						+ "SUM(CASE WHEN LD.changeStatusDate >= :biweeklyStart AND LD.changeStatusDate < :biweeklyEnd THEN CASE WHEN LD.upgradeRootId IS NOT NULL THEN COALESCE(LD.upgradeReceivedMargin, 0) WHEN LD.actualAmount > 0 AND LD.bookingAmount > 0 THEN CASE WHEN LD.actualAmount < LD.bookingAmount THEN LD.actualAmount ELSE LD.bookingAmount END WHEN LD.actualAmount > 0 THEN LD.actualAmount ELSE COALESCE(LD.bookingAmount, 0) END ELSE 0 END), "
-						+ "SUM(CASE WHEN LD.changeStatusDate >= :monthStart AND LD.changeStatusDate < :monthEnd THEN CASE WHEN LD.upgradeRootId IS NOT NULL THEN COALESCE(LD.upgradeReceivedMargin, 0) WHEN LD.actualAmount > 0 AND LD.bookingAmount > 0 THEN CASE WHEN LD.actualAmount < LD.bookingAmount THEN LD.actualAmount ELSE LD.bookingAmount END WHEN LD.actualAmount > 0 THEN LD.actualAmount ELSE COALESCE(LD.bookingAmount, 0) END ELSE 0 END) "
+						+ "SUM(CASE WHEN LD.changeStatusDate >= :dayStart AND LD.changeStatusDate < :dayEnd THEN " + saleAmount + " ELSE 0 END), "
+						+ "SUM(CASE WHEN LD.changeStatusDate >= :weekStart AND LD.changeStatusDate < :weekEnd THEN " + saleAmount + " ELSE 0 END), "
+						+ "SUM(CASE WHEN LD.changeStatusDate >= :biweeklyStart AND LD.changeStatusDate < :biweeklyEnd THEN " + saleAmount + " ELSE 0 END), "
+						+ "SUM(CASE WHEN LD.changeStatusDate >= :monthStart AND LD.changeStatusDate < :monthEnd THEN " + saleAmount + " ELSE 0 END) "
 						+ "FROM LeadDetails LD WHERE LD.status IN :wonStatuses AND " + ownerFilter + " "
-						+ "AND LD.changeStatusDate >= :monthStart AND LD.changeStatusDate < :dayEnd", Object[].class)
+						+ "AND LD.changeStatusDate >= :periodStart AND LD.changeStatusDate < :dayEnd "
+						+ "AND EXISTS (SELECT U.id FROM User U WHERE U.superadminId = LD.superadminId "
+						+ "AND U.roleType = :salesRole AND (U.pseudoName = LD.pseudoName "
+						+ "OR (LD.pseudoName IS NULL AND U.loginId = LD.createdBy)))", Object[].class)
+				.setParameter("salesRole", "SALE_EXECUTIVE")
+				.setParameter("periodStart", atStartOfDay(weekStart.isBefore(monthStart) ? weekStart : monthStart, zone))
 				.setParameter("ownerId", team ? dashboardRequest.getSuperadminId() : dashboardRequest.getCreatedBy())
 				.setParameter("wonStatuses", wonStatuses)
 				.setParameter("dayStart", atStartOfDay(dayStart, zone))
