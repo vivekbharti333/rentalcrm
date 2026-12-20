@@ -19,6 +19,9 @@ import org.springframework.stereotype.Component;
 
 import com.datfusrental.constant.Constant;
 import com.datfusrental.dao.LeadDetailsDao;
+import com.datfusrental.entities.User;
+import com.datfusrental.object.request.TargetSettings;
+import com.datfusrental.services.TargetSettingsService;
 import com.datfusrental.enums.RoleType;
 import com.datfusrental.enums.Status;
 import com.datfusrental.exceptions.BizException;
@@ -77,83 +80,98 @@ public class DashboardHelper {
 		populateKpiCounts(dashboardRequest, team, startDate, endDate);
 	}
 	
-	// Default week-off day used for target pace math. Make this configurable
-	// (e.g., read from app_config) if different tenants use different week-offs.
-	private static final DayOfWeek DEFAULT_WEEK_OFF = DayOfWeek.SUNDAY;
+	@Autowired
+	private TargetSettingsService targetSettings;
 
-	public List<DashboardRequestObject> saleVsTarget(DashboardRequestObject dashboardRequest) {
+	public List<DashboardRequestObject> saleVsTarget(DashboardRequestObject dashboardRequest) throws BizException {
 		ZoneId zone = ZoneId.of("Asia/Kolkata");
 		LocalDate today = LocalDate.now(zone);
 
 		LocalDate dayStart = today;
 		LocalDate dayEnd = today.plusDays(1);
-		LocalDate weekStart = today.with(DayOfWeek.MONDAY);
+		// The uploaded dashboard's displayed week runs Tuesday through Monday (IST).
+		LocalDate weekStart = today.with(java.time.temporal.TemporalAdjusters.previousOrSame(DayOfWeek.TUESDAY));
 		LocalDate weekEnd = weekStart.plusDays(7);
 		LocalDate monthStart = today.withDayOfMonth(1);
 		LocalDate monthEnd = today.withDayOfMonth(today.lengthOfMonth());
+		LocalDate biweeklyStart = today.getDayOfMonth() <= 15 ? monthStart : monthStart.withDayOfMonth(16);
+		LocalDate biweeklyEnd = today.getDayOfMonth() <= 15 ? monthStart.withDayOfMonth(15) : monthEnd;
 
-		// Biweekly = calendar half-months (1-15 and 16-end), matching the
-		// reference dashboard's resolvePeriod("biweekly").
-		LocalDate biweeklyStart;
-		LocalDate biweeklyEnd;
-		if (today.getDayOfMonth() <= 15) {
-			biweeklyStart = monthStart;
-			biweeklyEnd = monthStart.withDayOfMonth(15);
-		} else {
-			biweeklyStart = monthStart.withDayOfMonth(16);
-			biweeklyEnd = monthEnd;
+		User actor = targetSettings.viewer();
+		String company = TargetSettingsService.company(actor);
+		boolean team = TargetSettingsService.manager(actor);
+		TargetSettings config = targetSettings.load(company);
+		String personal = team ? null : TargetSettingsService.owner(actor.getPseudoName(), actor.getFirstName(),
+				actor.getLastName(), actor.getLoginId());
+		TargetSettings.Amounts goal = config.resolve(personal, java.time.YearMonth.from(today).toString());
+		DayOfWeek weekOff = DayOfWeek.of(config.weekOffDay == 0 ? 7 : config.weekOffDay);
+		java.util.Set<String> agents = new java.util.HashSet<>();
+		for (TargetSettings.Agent agent : config.agents) agents.add(agent.pseudo);
+		LocalDate start = weekStart.isBefore(monthStart) ? weekStart : monthStart;
+		// Retain the existing viewer scope. Only fetch the fields needed for attribution.
+		TypedQuery<Object[]> query = leadDetailsDao.getEntityManager().createQuery(
+				"SELECT LD.pseudoName, LD.createdByName, LD.status, LD.changeStatusDate, LD.updatedAt, "
+				+ "LD.actualAmount, LD.bookingAmount, LD.bookingAmountWithGst, LD.totalAmount "
+				+ "FROM LeadDetails LD WHERE LD.superadminId = :company "
+				+ (team ? "" : "AND LD.createdBy = :creator ")
+				+ "AND LD.status IN :wonStatuses AND LD.isSplit = false "
+				+ "AND LD.changeStatusDate >= :periodStart AND LD.changeStatusDate < :dayEnd", Object[].class)
+				.setParameter("company", company)
+				.setParameter("wonStatuses", List.of(Status.WON.name(), "ASSIGNED"))
+				.setParameter("periodStart", atStartOfDay(start, zone))
+				.setParameter("dayEnd", atStartOfDay(dayEnd, zone));
+		if (!team) {
+			query.setParameter("creator", actor.getLoginId());
 		}
 
-		boolean team = isSuperadmin(dashboardRequest);
-		String ownerFilter = team ? "LD.superadminId = :ownerId" : "LD.createdBy = :ownerId";
-		List<String> wonStatuses = List.of(Status.WON.name(), "ASSIGNED");
+		long[] actuals = new long[4];
+		for (Object[] row : query.getResultList()) {
+			String owner = targetOwner((String) row[0], (String) row[1]);
+			if (!agents.contains(owner)) continue;
 
-		// Value normal and upgrade bookings alike. EXISTS avoids counting a lead
-		// twice when more than one user matches the same agent name.
-		String saleAmount = "CASE WHEN LD.actualAmount < LD.bookingAmount THEN LD.actualAmount "
-				+ "ELSE COALESCE(LD.bookingAmount, LD.actualAmount, 0) END";
-		Object[] actuals = leadDetailsDao.getEntityManager()
-				.createQuery("SELECT "
-						+ "SUM(CASE WHEN LD.changeStatusDate >= :dayStart AND LD.changeStatusDate < :dayEnd THEN " + saleAmount + " ELSE 0 END), "
-						+ "SUM(CASE WHEN LD.changeStatusDate >= :weekStart AND LD.changeStatusDate < :weekEnd THEN " + saleAmount + " ELSE 0 END), "
-						+ "SUM(CASE WHEN LD.changeStatusDate >= :biweeklyStart AND LD.changeStatusDate < :biweeklyEnd THEN " + saleAmount + " ELSE 0 END), "
-						+ "SUM(CASE WHEN LD.changeStatusDate >= :monthStart AND LD.changeStatusDate < :monthEnd THEN " + saleAmount + " ELSE 0 END) "
-						+ "FROM LeadDetails LD WHERE LD.status IN :wonStatuses AND " + ownerFilter + " "
-						+ "AND LD.changeStatusDate >= :periodStart AND LD.changeStatusDate < :dayEnd "
-						+ "AND EXISTS (SELECT U.id FROM User U WHERE U.superadminId = LD.superadminId "
-						+ "AND U.roleType = :salesRole AND (U.pseudoName = LD.pseudoName "
-						+ "OR (LD.pseudoName IS NULL AND U.loginId = LD.createdBy)))", Object[].class)
-				.setParameter("salesRole", "SALE_EXECUTIVE")
-				.setParameter("periodStart", atStartOfDay(weekStart.isBefore(monthStart) ? weekStart : monthStart, zone))
-				.setParameter("ownerId", team ? dashboardRequest.getSuperadminId() : dashboardRequest.getCreatedBy())
-				.setParameter("wonStatuses", wonStatuses)
-				.setParameter("dayStart", atStartOfDay(dayStart, zone))
-				.setParameter("dayEnd", atStartOfDay(dayEnd, zone))
-				.setParameter("weekStart", atStartOfDay(weekStart, zone))
-				.setParameter("weekEnd", atStartOfDay(weekEnd, zone))
-				.setParameter("biweeklyStart", atStartOfDay(biweeklyStart, zone))
-				.setParameter("biweeklyEnd", atStartOfDay(biweeklyEnd.plusDays(1), zone))
-				.setParameter("monthStart", atStartOfDay(monthStart, zone))
-				.setParameter("monthEnd", atStartOfDay(monthEnd.plusDays(1), zone))
-				.getSingleResult();
+			// Without an external saved WON day, ASSIGNED uses the earlier timestamp.
+			Date saleDate = (Date) row[3];
+			Date updated = (Date) row[4];
+			if ("ASSIGNED".equals(row[2]) && updated != null && updated.before(saleDate)) {
+				saleDate = updated;
+			}
+			LocalDate day = saleDate.toInstant().atZone(zone).toLocalDate();
+			long amount = targetSaleValue(nz(row[5]), nz(row[6]), nz(row[7]), nz(row[8]));
+			if (day.equals(today)) actuals[0] += amount;
+			if (!day.isBefore(weekStart)) actuals[1] += amount;
+			if (!day.isBefore(biweeklyStart)) actuals[2] += amount;
+			if (!day.isBefore(monthStart)) actuals[3] += amount;
+		}
 
 		List<DashboardRequestObject> targets = new ArrayList<>();
-		targets.add(buildTargetCard("Today", dayStart.toString(), nz(actuals[0]), nz(dashboardRequest.getDailyTarget()),
-				dayStart, dayStart, today));
-		targets.add(buildTargetCard("This Week", weekStart + " → " + weekEnd.minusDays(1), nz(actuals[1]),
-				nz(dashboardRequest.getWeeklyTarget()), weekStart, weekEnd.minusDays(1), today));
-		targets.add(buildTargetCard("Bi-weekly", biweeklyStart + " → " + biweeklyEnd, nz(actuals[2]),
-				nz(dashboardRequest.getBiweeklyTarget()), biweeklyStart, biweeklyEnd, today));
-		targets.add(buildTargetCard("This Month", monthStart.toString(), nz(actuals[3]),
-				nz(dashboardRequest.getMonthlyTarget()), monthStart, monthEnd, today));
+		targets.add(buildTargetCard("Today", dayStart.toString(), actuals[0], goal.daily,
+				dayStart, dayStart, today, weekOff));
+		targets.add(buildTargetCard("This Week", weekStart + " → " + weekEnd.minusDays(1), actuals[1],
+				goal.weekly, weekStart, weekEnd.minusDays(1), today, weekOff));
+		targets.add(buildTargetCard("Bi-weekly", biweeklyStart + " → " + biweeklyEnd, actuals[2],
+				goal.biweekly, biweeklyStart, biweeklyEnd, today, weekOff));
+		targets.add(buildTargetCard("This Month", monthStart.toString(), actuals[3],
+				goal.monthly, monthStart, monthEnd, today, weekOff));
 		return targets;
 	}
 
+	private String targetOwner(String pseudo, String fallback) {
+		String owner = pseudo == null || pseudo.isEmpty() ? fallback : pseudo;
+		return owner == null ? "" : owner.trim();
+	}
+
+	private long targetSaleValue(long actual, long booking, long withGst, long total) {
+		if (booking == 0) booking = withGst;
+		if (actual > 0 && booking > 0) return Math.min(actual, booking);
+		if (actual != 0) return actual;
+		return booking != 0 ? booking : total;
+	}
+
 	private DashboardRequestObject buildTargetCard(String label, String periodLabel, long actual, long target,
-			LocalDate periodFrom, LocalDate periodTo, LocalDate today) {
+			LocalDate periodFrom, LocalDate periodTo, LocalDate today, DayOfWeek weekOff) {
 		DashboardRequestObject card = new DashboardRequestObject();
 		boolean isCurrent = !today.isBefore(periodFrom) && !today.isAfter(periodTo);
-		long[] wd = workingDays(periodFrom, periodTo, today);
+		long[] wd = workingDays(periodFrom, periodTo, today, weekOff);
 		long totalWorkingDays = wd[0];
 		long elapsedWorkingDays = wd[1];
 		long remainingWorkingDays = wd[2];
@@ -186,11 +204,11 @@ public class DashboardHelper {
 	}
 
 	// Working days between periodFrom and periodTo (inclusive), excluding the
-	// default week-off day. Returns [total, elapsed, remaining].
-	private long[] workingDays(LocalDate periodFrom, LocalDate periodTo, LocalDate today) {
+	// configured week-off day. Returns [total, elapsed, remaining].
+	private long[] workingDays(LocalDate periodFrom, LocalDate periodTo, LocalDate today, DayOfWeek weekOff) {
 		long total = 0, elapsed = 0;
 		for (LocalDate d = periodFrom; !d.isAfter(periodTo); d = d.plusDays(1)) {
-			if (d.getDayOfWeek() == DEFAULT_WEEK_OFF) {
+			if (d.getDayOfWeek() == weekOff) {
 				continue;
 			}
 			total++;
@@ -209,67 +227,36 @@ public class DashboardHelper {
 	// Sales Collected, Same-Day Requirement, Follow-up Pool, Lost / Disposed).
 	private void populateKpiCounts(DashboardRequestObject dashboardRequest, boolean team, Date startDate, Date endDate) {
 		ZoneId zone = ZoneId.of("Asia/Kolkata");
-		Date now = new Date();
 		String ownerFilter = team ? "LD.superadminId = :ownerId" : "LD.createdBy = :ownerId";
 		List<String> wonStatuses = List.of(Status.WON.name(), "ASSIGNED");
-		List<String> closedStatuses = List.of(Status.WON.name(), "ASSIGNED", "LOST");
-
 		Object[] kpi = leadDetailsDao.getEntityManager()
 				.createQuery("SELECT "
 						+ "SUM(CASE WHEN LD.createdAt >= :startDate AND LD.createdAt < :endDate THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END), "
 						+ "SUM(CASE WHEN LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END), "
 						+ "SUM(CASE WHEN LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate "
 						+ "     THEN CASE WHEN LD.upgradeRootId IS NOT NULL THEN COALESCE(LD.upgradeReceivedMargin, 0) WHEN LD.actualAmount > 0 AND LD.bookingAmount > 0 THEN CASE WHEN LD.actualAmount < LD.bookingAmount THEN LD.actualAmount ELSE LD.bookingAmount END WHEN LD.actualAmount > 0 THEN LD.actualAmount ELSE COALESCE(LD.bookingAmount, 0) END ELSE 0 END), "
-						+ "SUM(CASE WHEN LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate THEN LD.bookingAmount ELSE 0 END), "
-						+ "SUM(CASE WHEN LD.createdAt >= :startDate AND LD.createdAt < :endDate "
-						+ "     AND LD.pickupDateTime >= :startDate AND LD.pickupDateTime < :endDate THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END), "
-						+ "SUM(CASE WHEN LD.createdAt >= :startDate AND LD.createdAt < :endDate "
-						+ "     AND LD.pickupDateTime >= :startDate AND LD.pickupDateTime < :endDate AND LD.status IN :wonStatuses THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END), "
-						+ "SUM(CASE WHEN LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate "
-						+ "     AND LD.nextFollowupDate IS NOT NULL THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END), "
-						+ "SUM(CASE WHEN LD.status NOT IN :closedStatuses AND LD.nextFollowupDate IS NOT NULL THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END), "
-						+ "SUM(CASE WHEN LD.status NOT IN :closedStatuses AND LD.nextFollowupDate IS NOT NULL AND LD.nextFollowupDate < :now THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END), "
-						+ "SUM(CASE WHEN LD.status = 'LOST' AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END), "
-						+ "SUM(CASE WHEN LD.status NOT IN :closedStatuses AND LD.nextFollowupDate IS NULL THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END) "
+						+ "SUM(CASE WHEN LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate THEN LD.bookingAmount ELSE 0 END) "
 						+ "FROM LeadDetails LD WHERE " + ownerFilter + " "
 						+ "AND ((LD.createdAt >= :startDate AND LD.createdAt < :endDate) "
 						+ "     OR (LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate) "
-						+ "     OR (LD.status = 'LOST' AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate) "
-						+ "     OR (LD.status NOT IN :closedStatuses))", Object[].class)
+						+ ")", Object[].class)
 				.setParameter("ownerId", team ? dashboardRequest.getSuperadminId() : dashboardRequest.getCreatedBy())
 				.setParameter("wonStatuses", wonStatuses)
-				.setParameter("closedStatuses", closedStatuses)
 				.setParameter("startDate", startDate)
 				.setParameter("endDate", endDate)
-				.setParameter("now", now)
 				.getSingleResult();
 
 		long leadsReceivedToday = nz(kpi[0]);
 		long wonCountToday = nz(kpi[1]);
 		long salesAmountToday = nz(kpi[2]);
 		long salesBookingAmountToday = nz(kpi[3]);
-		long sameDayLeadsToday = nz(kpi[4]);
-		long sameDayWonToday = nz(kpi[5]);
-		long followupWonToday = nz(kpi[6]);
-		long followupPool = nz(kpi[7]);
-		long overdueFollowups = nz(kpi[8]);
-		long lostCountToday = nz(kpi[9]);
-		long untouchedLeads = nz(kpi[10]);
 
 		dashboardRequest.setLeadsReceivedToday(leadsReceivedToday);
 		dashboardRequest.setWonCountToday(wonCountToday);
 		dashboardRequest.setSalesAmountToday(salesAmountToday);
 		dashboardRequest.setSalesBookingAmountToday(salesBookingAmountToday);
-		dashboardRequest.setSameDayLeadsToday(sameDayLeadsToday);
-		dashboardRequest.setSameDayWonToday(sameDayWonToday);
-		dashboardRequest.setFollowupWonToday(followupWonToday);
-		dashboardRequest.setFollowupPool(followupPool);
-		dashboardRequest.setOverdueFollowups(overdueFollowups);
-		dashboardRequest.setLostCountToday(lostCountToday);
-		dashboardRequest.setUntouchedLeads(untouchedLeads);
+		populateLeadCards(dashboardRequest, team, startDate, endDate, zone);
 		dashboardRequest.setCohortConvPct(pct(wonCountToday, leadsReceivedToday));
-		dashboardRequest.setSameDayConvPct(pct(sameDayWonToday, sameDayLeadsToday));
-		dashboardRequest.setLostRatePct(pct(lostCountToday, lostCountToday + wonCountToday));
 		dashboardRequest.setRevenuePerLead(round2(leadsReceivedToday == 0L ? 0D
 				: salesAmountToday * 1.0 / leadsReceivedToday));
 		dashboardRequest.setAvgBookingValue(round2(wonCountToday == 0L ? 0D
@@ -278,6 +265,100 @@ public class DashboardHelper {
 
 	private long nz(Object value) {
 		return value == null ? 0L : ((Number) value).longValue();
+	}
+
+	// Match the dashboard's merged lead lists once per lead ID, independent of sales amounts.
+	private void populateLeadCards(DashboardRequestObject request, boolean team, Date start, Date end, ZoneId zone) {
+		String company = request.getSuperadminId();
+		java.util.Set<String> agents = new java.util.HashSet<>();
+		for (TargetSettings.Agent agent : targetSettings.salesAgents(company)) agents.add(agent.pseudo);
+
+		LocalDate today = start.toInstant().atZone(zone).toLocalDate();
+		TypedQuery<Object[]> query = leadDetailsDao.getEntityManager().createQuery(
+				"SELECT LD.pseudoName, LD.createdByName, LD.status, LD.changeStatusDate, LD.isSplit, LD.secondStatus, "
+				+ "LD.createdAt, LD.pickupDateTime, LD.updatedAt FROM LeadDetails LD WHERE LD.superadminId = :company "
+				+ (team ? "" : "AND LD.createdBy = :creator ")
+				+ "AND (LD.createdAt >= :start AND LD.createdAt < :endDate "
+				+ "OR LD.status NOT IN ('WON','LOST','ASSIGNED') "
+				+ "OR LD.changeStatusDate >= :start AND LD.changeStatusDate < :endDate "
+				+ "OR LD.status = 'ASSIGNED' "
+				+ "OR LD.secondStatus = 'PENDING_PAYMENT') AND LD.status IS NOT NULL", Object[].class)
+				.setParameter("company", company).setParameter("start", start).setParameter("endDate", end);
+		if (!team) query.setParameter("creator", request.getCreatedBy());
+
+		// getWonLeadList uses a CUSTOM range through today + 2 inclusive.
+		Date from = atStartOfDay(LocalDate.of(2025, 1, 1), zone);
+		Date until = atStartOfDay(today.plusDays(3), zone);
+		// Follow-up tabs use server-local calendar days, as in LeadService.
+		ZoneId server = ZoneId.systemDefault();
+		LocalDate tabToday = LocalDate.now(server);
+		long now = System.currentTimeMillis();
+		long total = 0, won = 0, pool = 0, overdue = 0, followupWon = 0;
+		long received = 0, lost = 0, cohortLost = 0, untouched = 0;
+		for (Object[] row : query.getResultList()) {
+			String status = (String) row[2];
+			Date changed = (Date) row[3];
+			boolean regular = Boolean.FALSE.equals(row[4]);
+			boolean pending = "PENDING_PAYMENT".equals(row[5]);
+			Date created = (Date) row[6];
+			boolean assigned = "ASSIGNED".equals(status);
+			boolean booked = assigned || "WON".equals(status);
+			boolean disposed = "LOST".equals(status);
+			boolean open = !booked && !disposed;
+			if (!regular && !(open && (pending || "IMPORTANT".equals(row[5])))) continue;
+
+			// Count tab memberships across all owners, before filtering sales executives.
+			int stages = regular && open && !"CANCELLED".equals(status) && created != null
+					? followupStages(created, tabToday, server) : 0;
+			pool += stages;
+			if (stages > 0 && created.before(atStartOfDay(tabToday.minusDays(2), server))) overdue++;
+			if (!agents.contains(targetOwner((String) row[0], (String) row[1]))) continue;
+
+			boolean inWonList = booked && changed != null && !changed.before(from) && changed.before(until);
+			if ("WON".equals(status) && !inWonList) continue;
+			if (created != null && !created.before(start) && created.before(end)) {
+				received++;
+				if (disposed) cohortLost++;
+				Date pickup = (Date) row[7];
+				if (pickup != null && !pickup.before(start) && pickup.before(end)) {
+					total++;
+					if (inWonList) won++;
+				}
+			}
+			if (disposed && changed != null && !changed.before(start) && changed.before(end)) lost++;
+			if (inWonList && created != null && created.before(start)) {
+				// Same fallback as Sales vs Target when no historical WON date is stored.
+				Date updated = (Date) row[8];
+				Date sale = assigned && updated != null && updated.before(changed) ? updated : changed;
+				if (!sale.before(start) && sale.before(end)) followupWon++;
+			}
+			long createdMs = created == null ? 0L : created.getTime();
+			if ((stages > 0 || pending || UNTOUCHED_STATUSES.contains(status))
+					&& now - createdMs > 86_400_000L
+					&& (changed == null || changed.getTime() <= createdMs + 60_000L)) untouched++;
+		}
+		request.setFollowupPool(pool);
+		request.setOverdueFollowups(overdue);
+		request.setFollowupWonToday(followupWon);
+		request.setLostCountToday(lost);
+		request.setLostRatePct(received == 0 ? 0D : Math.round(cohortLost * 1000.0 / received) / 10.0);
+		request.setUntouchedLeads(untouched);
+		request.setSameDayLeadsToday(total);
+		request.setSameDayWonToday(won);
+		request.setSameDayConvPct(total == 0 ? 0D : Math.round(won * 1000.0 / total) / 10.0);
+	}
+
+	private static final java.util.Set<String> UNTOUCHED_STATUSES = java.util.Set.of(
+			"INFO", "ENQUIRY", "HOT", "ASSIGNED", "FOLLOWUP", "PENDING_CLOSURE");
+
+	private int followupStages(Date created, LocalDate today, ZoneId server) {
+		java.time.ZonedDateTime timestamp = created.toInstant().atZone(server);
+		LocalDate day = timestamp.toLocalDate();
+		if (!day.isBefore(today) || day.isBefore(today.minusYears(10))) return 0;
+		long age = ChronoUnit.DAYS.between(day, today);
+		// The day-3 tab and Pending Closure both end at 23:59:59.000 on day 3.
+		if (age <= 3 && timestamp.toLocalTime().isAfter(java.time.LocalTime.of(23, 59, 59))) return 0;
+		return age == 3 ? 2 : 1;
 	}
 
 	private double pct(long part, long whole) {
@@ -453,48 +534,94 @@ public class DashboardHelper {
 		return result;
 	}
 
-	// Lead Source Split card: per lead origin (CALL / WHATSAPP / WEBSITE / EMAIL /
-	// OTHER) the leads received today, leads won today, cohort conversion % and
-	// sales collected (min of actual/booking per won lead, same as leaderboard).
-	public List<DashboardRequestObject> leadSourceSplit(DashboardRequestObject dashboardRequest) {
+	// The source split and funnel share the same creation-day cohort and won-list rules.
+	private static class CohortLead {
+		String source, status;
+		boolean won, payment, followup, hot;
+		long sale, booking;
+	}
+
+	private List<CohortLead> salesCohort(DashboardRequestObject dashboardRequest) {
 		ZoneId zone = ZoneId.of("Asia/Kolkata");
 		LocalDate today = LocalDate.now(zone);
-		Date startDate = Date.from(today.atStartOfDay(zone).toInstant());
-		Date endDate = Date.from(today.plusDays(1).atStartOfDay(zone).toInstant());
+		ZoneId server = ZoneId.systemDefault();
+		LocalDate tabToday = LocalDate.now(server);
+		Date wonStart = atStartOfDay(LocalDate.of(2025, 1, 1), zone);
+		Date wonEnd = atStartOfDay(today.plusDays(3), zone);
 		boolean team = isSuperadmin(dashboardRequest);
-		String ownerFilter = team ? "LD.superadminId = :ownerId" : "LD.createdBy = :ownerId";
-		String ownerId = team ? dashboardRequest.getSuperadminId() : dashboardRequest.getCreatedBy();
-		List<String> wonStatuses = List.of(Status.WON.name(), "ASSIGNED");
+		String company = dashboardRequest.getSuperadminId();
+		java.util.Set<String> agents = new java.util.HashSet<>();
+		for (TargetSettings.Agent agent : targetSettings.salesAgents(company)) agents.add(agent.pseudo);
 
-		List<Object[]> rows = leadDetailsDao.getEntityManager()
-				.createQuery("SELECT COALESCE(LD.leadOrigine, 'OTHER'), "
-						+ "SUM(CASE WHEN LD.createdAt >= :startDate AND LD.createdAt < :endDate THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END), "
-						+ "SUM(CASE WHEN LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate THEN CASE WHEN LD.upgradeRootId IS NULL THEN 1 ELSE 0 END ELSE 0 END), "
-						+ "SUM(CASE WHEN LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate "
-						+ "     THEN CASE WHEN LD.upgradeRootId IS NOT NULL THEN COALESCE(LD.upgradeReceivedMargin, 0) WHEN LD.actualAmount > 0 AND LD.bookingAmount > 0 THEN CASE WHEN LD.actualAmount < LD.bookingAmount THEN LD.actualAmount ELSE LD.bookingAmount END WHEN LD.actualAmount > 0 THEN LD.actualAmount ELSE COALESCE(LD.bookingAmount, 0) END ELSE 0 END) "
-						+ "FROM LeadDetails LD WHERE " + ownerFilter
-						+ " AND ((LD.createdAt >= :startDate AND LD.createdAt < :endDate) "
-						+ "     OR (LD.status IN :wonStatuses AND LD.changeStatusDate >= :startDate AND LD.changeStatusDate < :endDate)) "
-						+ "GROUP BY COALESCE(LD.leadOrigine, 'OTHER')", Object[].class)
-				.setParameter("ownerId", ownerId)
-				.setParameter("wonStatuses", wonStatuses)
-				.setParameter("startDate", startDate)
-				.setParameter("endDate", endDate)
-				.getResultList();
+		if (agents.isEmpty()) return List.of();
+		List<CohortLead> leads = new ArrayList<>();
 
-		List<DashboardRequestObject> sources = new ArrayList<>();
-		for (Object[] row : rows) {
-			long leads = nz(row[1]);
-			long won = nz(row[2]);
-			DashboardRequestObject item = new DashboardRequestObject();
-			item.setSource(row[0] == null ? "OTHER" : row[0].toString());
-			item.setLeads(leads);
-			item.setWon(won);
-			item.setConvPct(pct(won, leads));
-			item.setRevenue(nz(row[3]));
-			sources.add(item);
+		// One row per lead even when it appears in multiple CRM lists.
+		TypedQuery<Object[]> query = leadDetailsDao.getEntityManager().createQuery(
+				"SELECT LD.pseudoName, LD.createdByName, LD.status, LD.changeStatusDate, LD.isSplit, "
+				+ "LD.secondStatus, LD.createdAt, LD.pickupDateTime, LD.bookingAmount, LD.bookingAmountWithGst, "
+				+ "LD.leadOrigine, LD.actualAmount, LD.totalAmount "
+				+ "FROM LeadDetails LD WHERE LD.superadminId = :company "
+				+ (team ? "" : "AND LD.createdBy = :creator ")
+				+ "AND LD.createdAt >= :startDate AND LD.createdAt < :endDate AND LD.status IS NOT NULL",
+				Object[].class)
+				.setParameter("company", company)
+				.setParameter("startDate", atStartOfDay(today, zone))
+				.setParameter("endDate", atStartOfDay(today.plusDays(1), zone));
+		if (!team) query.setParameter("creator", dashboardRequest.getCreatedBy());
+
+		for (Object[] row : query.getResultList()) {
+			if (!agents.contains(targetOwner((String) row[0], (String) row[1]))) continue;
+			String status = (String) row[2];
+			Date changed = (Date) row[3];
+			boolean regular = Boolean.FALSE.equals(row[4]);
+			boolean payment = "PENDING_PAYMENT".equals(row[5]);
+			boolean booked = "WON".equals(status) || "ASSIGNED".equals(status);
+			boolean disposed = "LOST".equals(status);
+			boolean open = !booked && !disposed;
+			// Only open secondary-status lists can supply split leads.
+			if (!regular && !(open && (payment || "IMPORTANT".equals(row[5])))) continue;
+			boolean inWonList = booked && changed != null && !changed.before(wonStart) && changed.before(wonEnd);
+			if ("WON".equals(status) && !inWonList) continue;
+
+			CohortLead lead = new CohortLead();
+			String source = (String) row[10];
+			lead.source = source == null || source.isEmpty() ? "Unknown" : source;
+			lead.status = status;
+			lead.won = inWonList;
+			lead.hot = today.equals(toLocalDate((Date) row[7], zone));
+			lead.followup = regular && open && !"CANCELLED".equals(status)
+					&& followupStages((Date) row[6], tabToday, server) > 0;
+			lead.payment = payment && !"WON".equals(status) && !disposed;
+			lead.booking = bookingValue((Number) row[8], (Number) row[9]);
+			lead.sale = inWonList ? targetSaleValue(nz(row[11]), nz(row[8]), nz(row[9]), nz(row[12])) : 0L;
+			leads.add(lead);
 		}
-		sources.sort((a, b) -> Long.compare(b.getLeads(), a.getLeads()));
+		return leads;
+	}
+
+	public List<DashboardRequestObject> leadSourceSplit(DashboardRequestObject dashboardRequest) {
+		Map<String, DashboardRequestObject> bySource = new LinkedHashMap<>();
+		for (CohortLead lead : salesCohort(dashboardRequest)) {
+			DashboardRequestObject item = bySource.computeIfAbsent(lead.source, source -> {
+				DashboardRequestObject result = new DashboardRequestObject();
+				result.setSource(source);
+				result.setLeads(0L);
+				result.setWon(0L);
+				result.setRevenue(0L);
+				return result;
+			});
+			item.setLeads(item.getLeads() + 1);
+			if (lead.won) {
+				item.setWon(item.getWon() + 1);
+				item.setRevenue(item.getRevenue() + lead.sale);
+			}
+		}
+		List<DashboardRequestObject> sources = new ArrayList<>(bySource.values());
+		for (DashboardRequestObject item : sources) {
+			item.setConvPct(Math.round(item.getWon() * 1000.0 / item.getLeads()) / 10.0);
+		}
+		sources.sort((left, right) -> Long.compare(right.getLeads(), left.getLeads()));
 		return sources;
 	}
 
@@ -524,7 +651,7 @@ public class DashboardHelper {
 	}
 
 	private long bookingValue(Number booking, Number bookingGst) {
-		if (bookingGst != null && bookingGst.longValue() > 0) {
+		if (bookingGst != null && bookingGst.longValue() != 0) {
 			return bookingGst.longValue();
 		}
 		return booking == null ? 0L : booking.longValue();
@@ -580,86 +707,31 @@ public class DashboardHelper {
 		return new ArrayList<>(byDay.values());
 	}
 
-	// Lead Funnel card: cohort outcome of today's leads — every lead received
-	// today distributed across pipeline status stages, hot, follow-up, pending
-	// payment, won and lost. Values are booking amounts.
+	// Each stage independently measures leads created today in India.
 	public List<FunnelStage> leadFunnel(DashboardRequestObject dashboardRequest) {
-		ZoneId zone = ZoneId.of("Asia/Kolkata");
-		LocalDate today = LocalDate.now(zone);
-		Date startDate = Date.from(today.atStartOfDay(zone).toInstant());
-		Date endDate = Date.from(today.plusDays(1).atStartOfDay(zone).toInstant());
-		boolean team = isSuperadmin(dashboardRequest);
-		String ownerFilter = team ? "LD.superadminId = :ownerId" : "LD.createdBy = :ownerId";
-		String ownerId = team ? dashboardRequest.getSuperadminId() : dashboardRequest.getCreatedBy();
-		List<String> wonStatuses = List.of(Status.WON.name(), "ASSIGNED");
-		List<String> closedStatuses = List.of(Status.WON.name(), "ASSIGNED", "LOST");
-
-		List<Object[]> rows = leadDetailsDao.getEntityManager()
-				.createQuery("SELECT LD.status, LD.secondStatus, LD.nextFollowupDate, LD.pickupDateTime, "
-						+ "LD.bookingAmount, LD.bookingAmountWithGst "
-						+ "FROM LeadDetails LD WHERE " + ownerFilter + " "
-						+ "AND LD.createdAt >= :startDate AND LD.createdAt < :endDate AND LD.upgradeRootId IS NULL",
-						Object[].class)
-				.setParameter("ownerId", ownerId)
-				.setParameter("startDate", startDate)
-				.setParameter("endDate", endDate)
-				.getResultList();
-
-		Map<String, long[]> statusStages = new LinkedHashMap<>();
-		long received = 0, hot = 0, inFollowup = 0, pendingPayment = 0, won = 0, lost = 0;
-		long receivedValue = 0, hotValue = 0, fuValue = 0, ppValue = 0, wonValue = 0, lostValue = 0;
-		for (Object[] row : rows) {
-			String status = row[0] == null ? "UNKNOWN" : row[0].toString();
-			String secondStatus = row[1] == null ? "" : row[1].toString();
-			Date nextFu = (Date) row[2];
-			Date pickup = (Date) row[3];
-			long value = bookingValue((Number) row[4], (Number) row[5]);
-			received++;
-			receivedValue += value;
-			boolean open = !closedStatuses.contains(status);
-			if ("LOST".equals(status)) {
-				lost++;
-				lostValue += value;
-			} else if (wonStatuses.contains(status)) {
-				won++;
-				wonValue += value;
-			} else if (open && today.equals(toLocalDate(pickup, zone))) {
-				// Hot Lead tab rule: created day == pickup day (cohort is
-				// created today, so pickup today means same-day requirement).
-				hot++;
-				hotValue += value;
-			} else if (open && nextFu != null) {
-				inFollowup++;
-				fuValue += value;
-			} else if (open && "PENDING_PAYMENT".equals(secondStatus)) {
-				pendingPayment++;
-				ppValue += value;
-			} else if (open) {
-				long[] agg = statusStages.computeIfAbsent(status, k -> new long[2]);
-				agg[0]++;
-				agg[1] += value;
-			}
+		FunnelStage received = new FunnelStage("Received", 0L, 0L);
+		FunnelStage enquiry = new FunnelStage("Enquiry", 0L, 0L);
+		FunnelStage hot = new FunnelStage("Hot", 0L, 0L);
+		FunnelStage followup = new FunnelStage("In Follow-up", 0L, 0L);
+		FunnelStage pending = new FunnelStage("Pending Payment", 0L, 0L);
+		FunnelStage won = new FunnelStage("Won", 0L, 0L);
+		FunnelStage lost = new FunnelStage("Lost", 0L, 0L);
+		List<FunnelStage> funnel = List.of(received, enquiry, hot, followup, pending, won, lost);
+		for (CohortLead lead : salesCohort(dashboardRequest)) {
+			addToFunnel(received, lead.booking);
+			if ("ENQUIRY".equals(lead.status)) addToFunnel(enquiry, lead.booking);
+			if (lead.hot) addToFunnel(hot, lead.booking);
+			if (lead.followup) addToFunnel(followup, lead.booking);
+			if (lead.payment) addToFunnel(pending, lead.booking);
+			if (lead.won) addToFunnel(won, lead.booking);
+			if ("LOST".equals(lead.status)) addToFunnel(lost, lead.booking);
 		}
-
-		List<FunnelStage> funnel = new ArrayList<>();
-		funnel.add(new FunnelStage("Received", received, receivedValue));
-		statusStages.entrySet().stream()
-				.sorted((a, b) -> Long.compare(b.getValue()[0], a.getValue()[0]))
-				.forEach(e -> funnel.add(new FunnelStage(prettyStage(e.getKey()), e.getValue()[0], e.getValue()[1])));
-		funnel.add(new FunnelStage("Hot", hot, hotValue));
-		funnel.add(new FunnelStage("In Follow-up", inFollowup, fuValue));
-		funnel.add(new FunnelStage("Pending Payment", pendingPayment, ppValue));
-		funnel.add(new FunnelStage("Won", won, wonValue));
-		funnel.add(new FunnelStage("Lost", lost, lostValue));
 		return funnel;
 	}
 
-	private String prettyStage(String status) {
-		String value = status.trim();
-		if (value.isEmpty()) {
-			return "Unknown";
-		}
-		return value.charAt(0) + value.substring(1).toLowerCase(Locale.ENGLISH).replace('_', ' ');
+	private void addToFunnel(FunnelStage stage, long value) {
+		stage.setCount(stage.getCount() + 1);
+		stage.setValue(stage.getValue() + value);
 	}
 
 	// Lost Lead Analysis card: today's LOST leads classified from their dates
@@ -764,7 +836,7 @@ public class DashboardHelper {
 	// within the hour, pending closures, untouched leads, missing requirement
 	// dates and agents with no conversion yet. SUPERADMIN gets the whole team
 	// view; any other role gets only their own (the owner filter restricts it).
-	public List<DashboardAlert> dashAlerts(DashboardRequestObject dashboardRequest) {
+	public List<DashboardAlert> dashAlerts(DashboardRequestObject dashboardRequest) throws BizException {
 		ZoneId zone = ZoneId.of("Asia/Kolkata");
 		LocalDate today = LocalDate.now(zone);
 		Date startDate = Date.from(today.atStartOfDay(zone).toInstant());
