@@ -430,16 +430,13 @@ public class LeadService {
 			}
 		}
 
-//		String customerMobile = StringUtils.defaultString(leadRequest.getCustomerMobile()).replaceAll("\\D", "");
-//		String mobileSuffix = StringUtils.leftPad(StringUtils.right(customerMobile, 4), 4, '0');
-//		String pickupDate = new SimpleDateFormat("ddMMyy").format(leadRequest.getPickupDateTime());
-//		String baseBookingId = mobileSuffix + pickupDate;
-//		String bookingId = baseBookingId;
-//		int suffix = 1;
-//		while (leadHelper.getLeadDetailsByBookingId(bookingId) != null) {
-//			bookingId = baseBookingId + "/" + suffix++;
-//		}
-
+		//Temporary
+		if (leadRequest.getLeadOrigine().equalsIgnoreCase("WEBSITE")) {
+			leadRequest.setRespCode(Constant.BAD_REQUEST_CODE);
+			leadRequest.setRespMesg("Something went wrong. Contact to admin");
+			return leadRequest;
+		}
+		
 		String rendomNumber = userHelper.generateRandomChars("ABCD145pqrs678abcdef90EF9GHxyzIJKL5MNOPQRghijS1234560TUVWXYlmnoZ1234567tuvw890", 5);
 		String pickupDate = new SimpleDateFormat("ddMMyy").format(leadRequest.getPickupDateTime());
 		leadRequest.setBookingId(rendomNumber+pickupDate);
